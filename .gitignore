@@ -1,0 +1,11 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+vector_db/
+data/
+chat_data.json
+document_data.json
+.env
+.vscode/
+.idea/
