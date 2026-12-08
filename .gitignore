@@ -9,3 +9,4 @@ document_data.json
 .env
 .vscode/
 .idea/
+.streamlit/secrets.toml

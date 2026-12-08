@@ -1,12 +1,81 @@
 
 import ollama
 import re
+import os
+
+import streamlit as st
+from groq import Groq
 
 from vector_store import search_chunks
 
 
 # ==========================================
-# 1. REMOVE UNSUPPORTED NUMBERS
+# 1. AI PROVIDER FUNCTION
+# ==========================================
+
+def get_setting(name, default=None):
+
+    value = os.getenv(name)
+
+    if value:
+        return value
+
+    try:
+        return st.secrets.get(name, default)
+
+    except Exception:
+        return default
+
+
+def generate_response(messages, json_mode=False):
+
+    provider = get_setting(
+        "AI_PROVIDER",
+        "ollama"
+    ).lower()
+
+    if provider == "groq":
+
+        api_key = get_setting("GROQ_API_KEY")
+
+        if not api_key:
+            raise ValueError("Groq API key is missing.")
+
+        client = Groq(api_key=api_key)
+
+        options = {}
+
+        if json_mode:
+            options["response_format"] = {
+                "type": "json_object"
+            }
+
+        response = client.chat.completions.create(
+            model="openai/gpt-oss-20b",
+            messages=messages,
+            **options
+        )
+
+        return response.choices[0].message.content
+
+    else:
+
+        options = {}
+
+        if json_mode:
+            options["format"] = "json"
+
+        response = ollama.chat(
+            model="qwen2.5:1.5b",
+            messages=messages,
+            **options
+        )
+
+        return response["message"]["content"]
+
+
+# ==========================================
+# 2. REMOVE UNSUPPORTED NUMBERS
 # ==========================================
 
 def remove_unsupported_numbers(answer, context):
@@ -43,7 +112,7 @@ def remove_unsupported_numbers(answer, context):
 
 
 # ==========================================
-# 2. ASK QUESTION
+# 3. ASK QUESTION
 # ==========================================
 
 def ask_question(question, source=None, chat_history=None):
@@ -52,6 +121,7 @@ def ask_question(question, source=None, chat_history=None):
         chat_history = []
 
     # Create search question using conversation history
+
     search_question = question
 
     if chat_history:
@@ -76,6 +146,7 @@ Find information relevant to the current question.
 """
 
     # Retrieve relevant chunks
+
     results = search_chunks(
         search_question,
         n_results=3,
@@ -92,6 +163,7 @@ Find information relevant to the current question.
         print(text[:300])
 
     # Check retrieval confidence
+
     if (
         not results["documents"][0]
         or results["distances"][0][0] > 1.3
@@ -103,6 +175,7 @@ Find information relevant to the current question.
         }
 
     # Prepare PDF context
+
     context = ""
 
     for i, text in enumerate(results["documents"][0]):
@@ -112,6 +185,7 @@ Find information relevant to the current question.
         context += f"\nPage {page}: {text}\n"
 
     # Check whether the user is asking for an example
+
     if "example" in question.lower():
 
         example_keywords = [
@@ -127,21 +201,26 @@ Find information relevant to the current question.
         )
 
         if not has_example:
+
             sources = []
+
             for metadata in results["metadatas"][0]:
+
                 page = metadata["page"]
+
                 if page not in sources:
                     sources.append(page)
 
             return {
                 "answer": (
-            "The selected PDF does not provide "
-            "a specific example for this topic."
+                    "The selected PDF does not provide "
+                    "a specific example for this topic."
                 ),
                 "sources": sources
-    }
+            }
 
     # Prepare conversation messages
+
     messages = [
         {
             "role": "system",
@@ -185,23 +264,19 @@ Follow these rules strictly:
 25. When asked for an example, first check whether the
     retrieved PDF context contains an explicit example
     of the exact requested concept.
-
 26. Do not convert a definition into an example.
-
 27. Do not use examples belonging to another category.
-
 28. If no explicit example is available, respond exactly:
     The selected PDF does not provide a specific example
     for this topic.
-
 29. Never create a hypothetical project or scenario.
-
 30. Only explain information directly supported by the PDF.
 """
         }
     ]
 
     # Add previous conversation
+
     for chat in chat_history[-6:]:
 
         messages.append({
@@ -215,6 +290,7 @@ Follow these rules strictly:
         })
 
     # Add current question and PDF context
+
     messages.append({
         "role": "user",
 
@@ -228,20 +304,18 @@ Current Question:
     })
 
     # Generate answer
-    response = ollama.chat(
-        model="qwen2.5:1.5b",
-        messages=messages
-    )
 
-    answer = response["message"]["content"]
+    answer = generate_response(messages)
 
     # Validate numerical information
+
     answer = remove_unsupported_numbers(
         answer,
         context
     )
 
     # Collect source pages
+
     sources = []
 
     for metadata in results["metadatas"][0]:
@@ -258,19 +332,16 @@ Current Question:
 
 
 # ==========================================
-# 3. SUMMARIZE THE PDF
+# 4. SUMMARIZE THE PDF
 # ==========================================
 
 def summarize_document(document_text):
 
-    response = ollama.chat(
-        model="qwen2.5:1.5b",
+    messages = [
+        {
+            "role": "system",
 
-        messages=[
-            {
-                "role": "system",
-
-                "content": """
+            "content": """
 Summarize the document in simple English.
 
 Include:
@@ -280,33 +351,28 @@ Include:
 
 Use only the information in the document.
 """
-            },
+        },
 
-            {
-                "role": "user",
-                "content": document_text
-            }
-        ]
-    )
+        {
+            "role": "user",
+            "content": document_text
+        }
+    ]
 
-    return response["message"]["content"]
+    return generate_response(messages)
 
 
 # ==========================================
-# 4. GENERATE MCQ QUIZ
+# 5. GENERATE MCQ QUIZ
 # ==========================================
 
 def generate_quiz(document_text):
 
-    response = ollama.chat(
-        model="qwen2.5:1.5b",
-        format="json",
+    messages = [
+        {
+            "role": "system",
 
-        messages=[
-            {
-                "role": "system",
-
-                "content": """
+            "content": """
 Generate exactly 5 MCQs.
 
 Return valid JSON in this format:
@@ -332,13 +398,15 @@ Rules:
 2. The answer must exactly match one option.
 3. Do not invent facts.
 """
-            },
+        },
 
-            {
-                "role": "user",
-                "content": document_text[:6000]
-            }
-        ]
+        {
+            "role": "user",
+            "content": document_text[:6000]
+        }
+    ]
+
+    return generate_response(
+        messages,
+        json_mode=True
     )
-
-    return response["message"]["content"]
